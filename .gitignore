@@ -1,0 +1,20 @@
+# build products
+x68k-obj-driver/
+*.o
+*.a
+
+# dictionary generation intermediates (dictionary project jurisdiction)
+anthy-src/mkanthydic/*.dic
+anthy-src/mkanthydic/*.dic[0-9]
+anthy-src/mkanthydic/corpus_info
+anthy-src/mkanthydic/weak_words
+anthy-src/mkanthydic/parsed_data*
+anthy-src/mkanthydic/anthy.*
+anthy-src/mkanthydic/mkfiledic
+anthy-src/mkworddic/*.wdic
+anthy-src/mkworddic/*.ctd.tmp
+anthy-src/depgraph/all.depword
+anthy-src/depgraph/anthy.dep
+anthy-src/depgraph/mkdepgraph
+anthy-src/calctrans/calctrans
+anthy-src/calctrans/proccorpus

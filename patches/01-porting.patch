@@ -1,0 +1,295 @@
+diff --git a/src-diclib/conf.c b/src-diclib/conf.c
+index 2132bb1..6a6e4ea 100644
+--- a/src-diclib/conf.c
++++ b/src-diclib/conf.c
+@@ -35,7 +35,9 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <assert.h>
+-#ifndef _WIN32
++#if defined(ANTHY_X68K)
++  /* fixed paths, no passwd/hostname */
++#elif !defined(_WIN32)
+   #include <unistd.h>
+   #include <pwd.h>
+ #else
+@@ -191,7 +193,7 @@ read_conf_file(void)
+   FILE *fp;
+   char buf[1024];
+   fn = anthy_conf_get_str("CONFFILE");
+-  printf("CONFFILE = %s\n", fn);
++  fprintf(stderr, "CONFFILE = %s\n", fn);
+   fp = fopen(fn, "r"); // text mode.
+   if (!fp){
+     anthy_log(0, "Failed to open %s\n", fn);
+@@ -229,7 +231,9 @@ static void
+ alloc_session_id(void)
+ {
+   time_t t;
+-#ifndef _WIN32
++#ifdef ANTHY_X68K
++  int pid = 0;
++#elif !defined(_WIN32)
+   pid_t pid;
+ #else
+   DWORD pid;
+@@ -237,12 +241,15 @@ alloc_session_id(void)
+   char hn[MAX_HOSTNAME];
+   char sid[MAX_SID_LEN];
+   t = time(0);
+-#ifndef _WIN32
++#ifdef ANTHY_X68K
++  strcpy(hn, "x68k");
++#elif !defined(_WIN32)
+   pid = getpid();
++  gethostname(hn, MAX_HOSTNAME);
+ #else
+   pid = GetCurrentProcessId();
+-#endif
+   gethostname(hn, MAX_HOSTNAME);
++#endif
+   hn[MAX_HOSTNAME-1] = '\0';
+   sprintf(sid, SID_FORMAT, hn, (unsigned int) (t & 0xffffffff), pid & 0xffff);
+   add_val("SESSION-ID", sid);
+@@ -252,7 +259,9 @@ void
+ anthy_do_conf_init(void)
+ {
+   const char *fn;
+-#ifndef _WIN32
++#ifdef ANTHY_X68K
++  /* no passwd */
++#elif !defined(_WIN32)
+   struct passwd *pw;
+ #else
+   char pw_dir[MAX_PATH + 1];
+@@ -268,7 +277,10 @@ anthy_do_conf_init(void)
+     if (!fn){
+       add_val("CONFFILE", CONF_DIR"/anthy-conf");
+     }
+-#ifndef _WIN32
++#ifdef ANTHY_X68K
++    add_val("HOME", ".");
++    add_val("DIC_FILE", "anthy.dic");
++#elif !defined(_WIN32)
+     pw = getpwuid(getuid());
+     add_val("HOME", pw->pw_dir);
+ #else
+diff --git a/src-diclib/file_dic.c b/src-diclib/file_dic.c
+index 7ac18f5..50599e0 100644
+--- a/src-diclib/file_dic.c
++++ b/src-diclib/file_dic.c
+@@ -5,7 +5,9 @@
+ #include <fcntl.h>
+ #include <assert.h>
+ #include <stdlib.h>
+-#ifndef _WIN32
++#if defined(ANTHY_X68K)
++  /* no mmap: whole file is loaded with malloc+fread */
++#elif !defined(_WIN32)
+   #include <unistd.h>
+   #include <sys/mman.h>  // mmap()
+ #else
+@@ -68,9 +70,38 @@ anthy_file_dic_get_section(const char* section_name)
+  * @param fn file name.
+  * @return 0 if succeeded, -1 if failed.
+  */
++#ifdef ANTHY_X68K_DRIVER
++/* myfep driver: dictionary already loaded by cmd_init into dic_buf
++ * (resident-end declaration); just adopt the buffer, no file I/O,
++ * no malloc copy.  See myfep GAS_README.md gas11. */
++extern void *dic_buf;
++extern long dic_size;
++#endif
++
+ static int
+ anthy_mmap (const char *fn)
+ {
++#ifdef ANTHY_X68K_DRIVER
++  (void)fn;
++  if (!dic_buf || dic_size <= 0) return -1;
++  fdic.ptr = dic_buf;
++  fdic.size = (size_t)dic_size;
++  return 0;
++#elif defined(ANTHY_X68K)
++  FILE *fp = fopen(fn, "rb");
++  long sz;
++  if (!fp) { anthy_log(0, "Failed to open (%s).\n", fn); return -1; }
++  fprintf(stderr, "dic fopen ok\n"); fseek(fp, 0, SEEK_END); sz = ftell(fp); fprintf(stderr, "dic size=%ld\n", sz); fseek(fp, 0, SEEK_SET);
++  if (sz <= 0) { fclose(fp); return -1; }
++  fdic.ptr = malloc(sz);
++  if (!fdic.ptr) { fclose(fp); anthy_log(0,"malloc dic failed (%ld bytes)\n",sz); return -1; }
++  if (fread(fdic.ptr, 1, sz, fp) != (size_t)sz) { fclose(fp); free(fdic.ptr); fdic.ptr=NULL; return -1; }
++  fclose(fp);
++  fprintf(stderr, "dic loaded\n");
++  fdic.size = sz;
++  return 0;
++#endif
++#ifndef ANTHY_X68K
+ #ifndef _WIN32
+   int fd;
+   struct stat st;
+@@ -157,6 +188,7 @@ anthy_mmap (const char *fn)
+   fdic.ptr = ptr;
+ 
+   return 0;
++#endif
+ }
+ 
+ int
+@@ -164,7 +196,7 @@ anthy_init_file_dic(void)
+ {
+   const char *fn;
+   fn = anthy_conf_get_str("DIC_FILE");
+-  printf("DIC_FILE = %s\n", fn);
++  fprintf(stderr, "DIC_FILE = %s\n", fn);
+   if (!fn) {
+     anthy_log(0, "dictionary is not specified.\n");
+     return -1;
+@@ -182,7 +214,11 @@ anthy_init_file_dic(void)
+ void
+ anthy_quit_file_dic(void)
+ {
+-#ifndef _WIN32
++#ifdef ANTHY_X68K_DRIVER
++  fdic.ptr = NULL; /* buffer owned by myfep, do not free */
++#elif defined(ANTHY_X68K)
++  free(fdic.ptr); fdic.ptr = NULL;
++#elif !defined(_WIN32)
+   munmap (fdic.ptr, fdic.size);
+ #else
+   UnmapViewOfFile(fdic.ptr);
+diff --git a/src-main/context.c b/src-main/context.c
+index d56816f..b2224d8 100644
+--- a/src-main/context.c
++++ b/src-main/context.c
+@@ -571,7 +571,9 @@ anthy_save_history(const char *fn, struct anthy_context *ac)
+   fprintf(fp, "\n");
+   fclose(fp);
+   /**/
++#ifndef ANTHY_X68K
+   chmod(fn, S_IREAD | S_IWRITE);
++#endif
+ }
+ 
+ /** 候補を表示する */
+diff --git a/src-worddic/priv_dic.c b/src-worddic/priv_dic.c
+index 623df9a..37980c5 100644
+--- a/src-worddic/priv_dic.c
++++ b/src-worddic/priv_dic.c
+@@ -87,6 +87,9 @@ static HANDLE lock_fd = INVALID_HANDLE_VALUE;
+ void
+ anthy_check_user_dir(void)
+ {
++#ifdef ANTHY_X68K_NO_LEARN
++  return ; /* 学習オフ: ユーザディレクトリを作らない */
++#endif
+   const char *hd;
+   char *dn;
+   struct stat st;
+@@ -114,7 +117,7 @@ anthy_check_user_dir(void)
+     }
+   }
+     /*fprintf(stderr, "Anthy: Created\n");*/
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(ANTHY_X68K)
+     r = chmod(dn, S_IRUSR | S_IWUSR | S_IXUSR);
+     if (r == -1) {
+       anthy_log(0, "But failed to change permission.\n");
+@@ -140,6 +143,11 @@ textdicname (const char *home, const char *name, const char *id)
+ void
+ anthy_priv_dic_lock(void)
+ {
++#ifdef ANTHY_X68K
++  lock_depth++;
++  return;
++#endif
++#ifndef ANTHY_X68K
+ #ifndef _WIN32
+   struct flock lck;
+ #endif
+@@ -192,6 +200,7 @@ anthy_priv_dic_lock(void)
+     lock_fd = INVALID_HANDLE_VALUE;
+   }
+ #endif
++#endif
+ }
+ 
+ void
+@@ -242,6 +251,9 @@ anthy_copy_words_from_private_dic(struct seq_ent *seq,
+   if (is_reverse) {
+     return ;
+   }
++#ifdef ANTHY_X68K_NO_LEARN
++  return ; /* 学習オフ: 未知語学習辞書を引かない */
++#endif
+   /**/
+   if (!anthy_select_section("UNKNOWN_WORD", 0) &&
+       !anthy_select_row(xs, 0)) {
+@@ -295,6 +307,11 @@ anthy_parse_word_line(const char *line, struct word_line *res)
+ void
+ anthy_ask_scan (void (*request_scan)(const char *, void *), void *arg)
+ {
++#ifdef ANTHY_X68K_NO_LEARN
++  /* 学習オフ: 個人辞書・インポート辞書の走査(opendir/stat)を一切しない */
++  (void)request_scan; (void)arg;
++  return ;
++#endif
+ #ifndef _WIN32
+   DIR *dir;
+   struct dirent *de;
+@@ -374,6 +391,10 @@ add_unknown_word(xstr *yomi, xstr *word)
+ void
+ anthy_add_unknown_word(xstr *yomi, xstr *word)
+ {
++#ifdef ANTHY_X68K_NO_LEARN
++  (void)yomi; (void)word;
++  return ; /* 学習オフ */
++#endif
+   if (!(anthy_get_xstr_type(word) & XCT_KATA) &&
+       !(anthy_get_xstr_type(word) & XCT_HIRA)) {
+     return ;
+@@ -388,6 +409,10 @@ anthy_add_unknown_word(xstr *yomi, xstr *word)
+ void
+ anthy_forget_unused_unknown_word(xstr *xs)
+ {
++#ifdef ANTHY_X68K_NO_LEARN
++  (void)xs;
++  return ; /* 学習オフ */
++#endif
+   /* recordに記録された物を消す */
+   if (anthy_select_section("UNKNOWN_WORD", 0)) {
+     return ;
+diff --git a/src-worddic/record.c b/src-worddic/record.c
+index 4634474..75cc354 100644
+--- a/src-worddic/record.c
++++ b/src-worddic/record.c
+@@ -2007,6 +2007,9 @@ record_dtor(void *p)
+ void
+ anthy_reload_record(void)
+ {
++#ifdef ANTHY_X68K_NO_LEARN
++  return ; /* 学習オフ: set_string毎のstat/再読み込みをしない */
++#endif
+   struct stat st;
+   struct record_stat *rst = anthy_current_record;
+   
+@@ -2072,6 +2075,11 @@ anthy_create_record(const char *id)
+ 
+   rst->last_update = 0;
+ 
++#ifdef ANTHY_X68K_NO_LEARN
++  /* 学習オフ: 常に匿名扱い。recordファイルの読み書きを一切しない
++   * (is_anonにより sync_add/commit/read系も全てファイルに触れない) */
++  rst->is_anon = 1;
++#else
+   if (!strcmp(id, ANON_ID)) {
+     rst->is_anon = 1;
+   } else {
+@@ -2085,6 +2093,7 @@ anthy_create_record(const char *id)
+   read_base_record(rst);
+   read_journal_record(rst);
+   unlock_record(rst);
++#endif
+ 
+   return rst;
+ }

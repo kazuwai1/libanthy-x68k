@@ -1,0 +1,12 @@
+diff --git a/src-worddic/wtype.c b/src-worddic/wtype.c
+index 358a984..f231d4a 100644
+--- a/src-worddic/wtype.c
++++ b/src-worddic/wtype.c
+@@ -51,6 +51,7 @@ anthy_get_wtype (int pos, int cos, int scos, int cc, int ct, int wf)
+ {
+   wtype_t w;
+ 
++  memset(&w, 0, sizeof(w));
+   w.pos = pos;
+   w.cos = cos;
+   w.scos = scos;

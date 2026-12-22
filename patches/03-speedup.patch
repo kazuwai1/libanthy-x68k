@@ -1,0 +1,793 @@
+diff --git a/anthy/depgraph.h b/anthy/depgraph.h
+index f5da6d4..4126858 100644
+--- a/anthy/depgraph.h
++++ b/anthy/depgraph.h
+@@ -43,6 +43,7 @@ struct dep_node {
+ struct wordseq_rule {
+   wtype_t wt; /* 自立語の品詞 */
+   int node_id; /* この自立語の後ろに続く付属語グラフ中のノードのid */
++  unsigned int wt_key; /* gas20: anthy_wtype_key(wt) */
+ };
+ 
+ /** 付属語グラフのファイル上での形式 */
+diff --git a/anthy/dic.h b/anthy/dic.h
+index f7d49b3..414a05b 100644
+--- a/anthy/dic.h
++++ b/anthy/dic.h
+@@ -40,6 +40,14 @@ int anthy_get_nth_dic_ent_wtype(const seq_ent_t se, const xstr *xs,
+ int anthy_get_seq_ent_pos(seq_ent_t, int pos);
+ int anthy_get_seq_ent_ct(seq_ent_t, int pos, int ct);
+ int anthy_get_seq_ent_wtype_freq(seq_ent_t, wtype_t);
++/* gas20: seq_ent中の (品詞キー, order==0の最大頻度) の一覧を作る。
++ * anthy_get_seq_ent_wtype_freqを全ルール分呼ぶ代わりに使う。
++ * 戻り値は要素数。ext_ent (nr_dic_ents==0) やmax超過時は-1 */
++struct anthy_wtype_freq {
++  unsigned int key; /* anthy_wtype_key() */
++  int freq;
++};
++int anthy_get_seq_ent_wtype_freqs(seq_ent_t, struct anthy_wtype_freq *, int);
+ int anthy_get_seq_ent_indep(seq_ent_t se);
+ /* 複合語 */
+ compound_ent_t anthy_get_nth_compound_ent(seq_ent_t se, int nth);
+diff --git a/anthy/diclib.h b/anthy/diclib.h
+index af5098b..27ac1e5 100644
+--- a/anthy/diclib.h
++++ b/anthy/diclib.h
+@@ -11,9 +11,22 @@ void* anthy_file_dic_get_section(const char* section_name);
+ 
+ /*
+   utility
++  gas17: 1変換で約46,500回呼ばれるためインライン化。
++  辞書はビッグエンディアン形式なので、ビッグエンディアン
++  (m68k)では恒等変換、リトルエンディアンではバイトスワップ。
+  */
+-uint32_t anthy_dic_ntohl(uint32_t a);
+-uint32_t anthy_dic_htonl(uint32_t a);
++static inline uint32_t anthy_dic_ntohl(uint32_t a)
++{
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++  return a;
++#else
++  return __builtin_bswap32(a);
++#endif
++}
++static inline uint32_t anthy_dic_htonl(uint32_t a)
++{
++  return anthy_dic_ntohl(a);
++}
+ 
+ 
+ #endif
+diff --git a/anthy/wtype.h b/anthy/wtype.h
+index 09dda31..19b5b43 100644
+--- a/anthy/wtype.h
++++ b/anthy/wtype.h
+@@ -278,8 +278,38 @@ typedef struct wtype wtype_t;
+ /** anthy_wtype_include(名詞、人名)は真、逆は偽 */
+ int anthy_wtype_include(wtype_t haystack, wtype_t needle);
+ 
+-/* 二つの品詞が完全に一致するかどうかを見る */
+-int anthy_wtype_equal(wtype_t lhs, wtype_t rhs);
++/* 二つの品詞が完全に一致するかどうかを見る
++ * (gas17: 1変換で約47,000回呼ばれるためインライン化。
++ *  29bitのフィールドは32bitワード内に連続配置され、残り3bitは
++ *  パディング。パディングは未初期化になり得るのでマスクして
++ *  ワード比較する。フィールド別比較と結果は同一) */
++static inline int
++anthy_wtype_equal(wtype_t lhs, wtype_t rhs)
++{
++  union { wtype_t w; unsigned int u; } a, b;
++  a.w = lhs;
++  b.w = rhs;
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++  /* m68k: 先頭フィールドが最上位側、パディングは下位3bit */
++  return ((a.u ^ b.u) & 0xfffffff8u) == 0;
++#else
++  return ((a.u ^ b.u) & 0x1fffffffu) == 0;
++#endif
++}
++
++/* gas20: wtype_tをハッシュ/比較キー用の32bit値にする。
++ * anthy_wtype_equalと同じマスクで、等しいwtypeは等しいキーになる */
++static inline unsigned int
++anthy_wtype_key(wtype_t w)
++{
++  union { wtype_t w; unsigned int u; } a;
++  a.w = w;
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++  return a.u & 0xfffffff8u;
++#else
++  return a.u & 0x1fffffffu;
++#endif
++}
+ 
+ void anthy_print_wtype(wtype_t w);
+ /* 辞書ファイル中の名前から品詞を得る(関数名が悪い) */
+@@ -287,16 +317,17 @@ const char *anthy_type_to_wtype(const char *name, wtype_t *w);
+ /* 品詞の名前から品詞を得る */
+ wtype_t anthy_init_wtype_by_name(const char *str);
+ 
+-int anthy_wtype_get_pos(wtype_t w);
+-int anthy_wtype_get_cc(wtype_t w);
+-int anthy_wtype_get_ct(wtype_t w);
+-int anthy_wtype_get_cos(wtype_t w);
+-int anthy_wtype_get_scos(wtype_t w);
+-int anthy_wtype_get_wf(wtype_t w);
++/* gas17: 頻繁に呼ばれるためインライン化 */
++static inline int anthy_wtype_get_pos(wtype_t w) { return w.pos; }
++static inline int anthy_wtype_get_cc(wtype_t w) { return w.cc; }
++static inline int anthy_wtype_get_ct(wtype_t w) { return w.ct; }
++static inline int anthy_wtype_get_cos(wtype_t w) { return w.cos; }
++static inline int anthy_wtype_get_scos(wtype_t w) { return w.scos; }
++static inline int anthy_wtype_get_wf(wtype_t w) { return w.wf; }
+ 
+ /* フラグの取得 */
+-int anthy_wtype_get_indep(wtype_t w);
+-int anthy_wtype_get_sv(wtype_t w);
++static inline int anthy_wtype_get_indep(wtype_t w) { return w.wf & WF_INDEP; }
++static inline int anthy_wtype_get_sv(wtype_t w) { return w.wf & WF_SV; }
+ int anthy_wtype_get_meisi(wtype_t w);
+ int anthy_wtype_get_ajv(wtype_t w);
+ 
+diff --git a/src-diclib/alloc.c b/src-diclib/alloc.c
+index 72d8fcc..80452ef 100644
+--- a/src-diclib/alloc.c
++++ b/src-diclib/alloc.c
+@@ -58,6 +58,7 @@ struct chunk {
+ struct page {
+   int magic;
+   struct page *prev, *next;
++  int next_index;	/* gas17: 未使用スロットのバンプ位置 */
+ };
+ 
+ 
+@@ -81,6 +82,11 @@ struct allocator_priv {
+   int storage_offset;
+   /* このallocatorが使用しているページのリスト */
+   struct page page_list;
++  /* gas17: sfreeされたスロットのフリーリストと、バンプ中のページ。
++   * 従来はsmallocのたびに全ページ×全スロットを線形走査していた */
++  void *free_list;
++  struct page *cur_page;
++  struct page *last_sfree_page;
+   /* allocatorのリスト */
+   struct allocator_priv *next;
+   /* sfreeした際に呼ばれる */
+@@ -130,28 +136,12 @@ alloc_page(struct allocator_priv *ator)
+     return NULL;
+ 
+   p->magic = PAGE_MAGIC;
++  p->next_index = 0;
+   avail = PAGE_AVAIL(p);
+   memset(avail, 0, (ator->max_num >> 3) + 1);
+   return p;
+ }
+ 
+-static struct chunk *
+-get_chunk_from_page(allocator a, struct page *p)
+-{
+-  int i;
+-
+-  int num = a->max_num;
+-  unsigned char* avail = PAGE_AVAIL(p);
+-
+-  for (i = 0; i < num; ++i) {
+-    if (bit_test(avail, i) == 0) {
+-      bit_set(avail, i, 1);
+-      return PAGE_CHUNK(a, p, i);
+-    }
+-  }
+-  return NULL;
+-}
+-
+ static int
+ roundup_align(int num)
+ {
+@@ -178,6 +168,10 @@ anthy_create_allocator(int size, void (*dtor)(void *))
+ {
+   allocator a;
+   size = roundup_align(size);
++  /* gas17: フリーリストのリンク(next/page/index)をスロット内に
++   * 置くため最低3ワード確保する */
++  if (size < (int)(3 * sizeof(void *)))
++    size = 3 * sizeof(void *);
+   if (size > (int)(PAGE_SIZE - PAGE_HEADER_SIZE - CHUNK_HEADER_SIZE)) {
+     anthy_log(0, "Fatal error: too big allocator is requested.\n");
+     //exit(1);
+@@ -195,6 +189,9 @@ anthy_create_allocator(int size, void (*dtor)(void *))
+   a->dtor = dtor;
+   a->page_list.next = &a->page_list;
+   a->page_list.prev = &a->page_list;
++  a->free_list = NULL;
++  a->cur_page = NULL;
++  a->last_sfree_page = NULL;
+   a->next = allocator_list;
+   allocator_list = a;
+   return a;
+@@ -251,14 +248,23 @@ void *
+ anthy_smalloc(allocator a)
+ {
+   struct page *p;
+-  struct chunk *c;
+ 
+-  /* 空いてるページをさがす */
+-  for (p = a->page_list.next; p != &a->page_list; p = p->next) {
+-    c = get_chunk_from_page(a, p);
+-    if (c) {
+-      return c->storage;
+-    }
++  /* gas17: フリーリストから O(1) で取る。
++   * スロット内レイアウト: [0]=next [1]=page [2]=index */
++  if (a->free_list) {
++    void **slot = (void **)a->free_list;
++    struct page *fp = (struct page *)slot[1];
++    int index = (int)(long)slot[2];
++    a->free_list = slot[0];
++    bit_set(PAGE_AVAIL(fp), index, 1);
++    return slot;
++  }
++  /* バンプ中のページから取る */
++  p = a->cur_page;
++  if (p && p->next_index < a->max_num) {
++    int i = p->next_index++;
++    bit_set(PAGE_AVAIL(p), i, 1);
++    return (void *)PAGE_CHUNK(a, p, i); /* CHUNK_HEADER_SIZE=0 */
+   }
+   /* ページを作って、リンクする */
+   p = alloc_page(a);
+@@ -272,7 +278,7 @@ anthy_smalloc(allocator a)
+   p->prev = &a->page_list;
+   a->page_list.next->prev = p;
+   a->page_list.next = p;
+-  /* やり直す */
++  a->cur_page = p;
+   return anthy_smalloc(a);
+ }
+ 
+@@ -282,16 +288,21 @@ anthy_sfree(allocator a, void *ptr)
+   struct chunk *c = get_chunk_address(ptr);
+   struct page *p;
+   int index;
+-  /* ポインタの含まれるページを探す */
+-  for (p = a->page_list.next; p != &a->page_list; p = p->next) {
+-    if ((unsigned char*)p < (unsigned char*)c &&
+-        (unsigned char*)c < (unsigned char*)p + PAGE_SIZE) {
+-      break;
++  /* ポインタの含まれるページを探す (gas17: 直前ページをキャッシュ) */
++  p = a->last_sfree_page;
++  if (!p || !((unsigned char*)p < (unsigned char*)c &&
++              (unsigned char*)c < (unsigned char*)p + PAGE_SIZE)) {
++    for (p = a->page_list.next; p != &a->page_list; p = p->next) {
++      if ((unsigned char*)p < (unsigned char*)c &&
++          (unsigned char*)c < (unsigned char*)p + PAGE_SIZE) {
++        break;
++      }
+     }
++    a->last_sfree_page = (p == &a->page_list) ? NULL : p;
+   }
+ 
+   /* sanity check */
+-  if (!p || p->magic != PAGE_MAGIC) {
++  if (!p || p == &a->page_list || p->magic != PAGE_MAGIC) {
+     anthy_log(0, "sfree()ing Invalid Object\n");
+     abort();
+   }
+@@ -301,10 +312,19 @@ anthy_sfree(allocator a, void *ptr)
+           (a->size + CHUNK_HEADER_SIZE);
+   bit_set(PAGE_AVAIL(p), index, 0);
+ 
+-  /* デストラクタを呼ぶ */
++  /* デストラクタを呼ぶ (スロットを上書きする前に) */
+   if (a->dtor) {
+     a->dtor(ptr);
+   }
++
++  /* gas17: フリーリストへ積む [0]=next [1]=page [2]=index */
++  {
++    void **slot = (void **)ptr;
++    slot[0] = a->free_list;
++    slot[1] = p;
++    slot[2] = (void *)(long)index;
++    a->free_list = slot;
++  }
+ }
+ 
+ void
+diff --git a/src-diclib/diclib.c b/src-diclib/diclib.c
+index 8cab191..4750635 100644
+--- a/src-diclib/diclib.c
++++ b/src-diclib/diclib.c
+@@ -14,17 +14,7 @@
+ #include "diclib_inner.h"
+ 
+ 
+-uint32_t
+-anthy_dic_ntohl(uint32_t a)
+-{
+-  return ntohl(a);
+-}
+-
+-uint32_t
+-anthy_dic_htonl(uint32_t a)
+-{
+-  return htonl(a);
+-}
++/* anthy_dic_ntohl/htonl は diclib.h で static inline 化した (gas17) */
+ 
+ int
+ anthy_init_diclib()
+diff --git a/src-diclib/xchar.c b/src-diclib/xchar.c
+index b0c77c2..323f23a 100644
+--- a/src-diclib/xchar.c
++++ b/src-diclib/xchar.c
+@@ -357,7 +357,22 @@ anthy_ucs_to_euc(int uc)
+ int
+ anthy_get_xchar_type(const xchar xc)
+ {
+-  int t = find_xchar_type(xc);
++  /* gas17: xchar_tab線形探索(約150件)を避ける小さなキャッシュ。
++   * 1変換で約518回呼ばれ、大半は表に無いかなで全走査していた */
++  static struct { xchar xc; int type; } cache[256];
++  unsigned int h = (xc * 2654435761u) >> 24;
++  unsigned int probe;
++  int t;
++  for (probe = 0; probe < 256; probe++) {
++    unsigned int idx = (h + probe) & 255;
++    if (xc != 0 && cache[idx].xc == xc) {
++      return cache[idx].type;
++    }
++    if (cache[idx].xc == 0) {
++      break;
++    }
++  }
++  t = find_xchar_type(xc);
+   if (xc > 47 && xc < 58) {
+     t |= XCT_NUM;
+   }
+@@ -378,6 +393,11 @@ anthy_get_xchar_type(const xchar xc)
+   if (is_kanji(xc)) {
+     t |= XCT_KANJI;
+   }
++  if (xc != 0 && probe < 256) {
++    unsigned int idx = (h + probe) & 255;
++    cache[idx].xc = xc;
++    cache[idx].type = t;
++  }
+   return t;
+ }
+ 
+diff --git a/src-splitter/depgraph.c b/src-splitter/depgraph.c
+index 3211fd4..1518a0b 100644
+--- a/src-splitter/depgraph.c
++++ b/src-splitter/depgraph.c
+@@ -297,15 +297,32 @@ anthy_get_nr_dep_rule()
+   return ddic.nrRules;
+ }
+ 
++/* gas20: ルールは辞書読み込み後に変わらないのに、変換のたびに
++ * 全ルール分 anthy_type_to_wtype (名前→品詞) を引き直していた
++ * (1変換で約2,700回)。初回に全ルールをパースして保持する */
++static struct wordseq_rule *parsed_rules;
++
++const struct wordseq_rule *
++anthy_get_dep_rules(void)
++{
++  int i;
++  if (!parsed_rules) {
++    parsed_rules = malloc(sizeof(struct wordseq_rule) * ddic.nrRules);
++    for (i = 0; i < ddic.nrRules; i++) {
++      struct ondisk_wordseq_rule *r = &ddic.rules[i];
++      anthy_type_to_wtype (r->wt, &parsed_rules[i].wt);
++      parsed_rules[i].node_id = anthy_dic_ntohl(r->node_id);
++      parsed_rules[i].wt_key = anthy_wtype_key(parsed_rules[i].wt);
++    }
++  }
++  return parsed_rules;
++}
++
+ void
+ anthy_get_nth_dep_rule(int index, struct wordseq_rule *rule)
+ {
+   assert(rule);
+-
+-  /* ファイル上の情報からデータを取り出す */
+-  struct ondisk_wordseq_rule *r = &ddic.rules[index];
+-  anthy_type_to_wtype (r->wt, &rule->wt);
+-  rule->node_id = anthy_dic_ntohl(r->node_id);
++  *rule = anthy_get_dep_rules()[index];
+ }
+ 
+ int
+@@ -319,6 +336,8 @@ void
+ anthy_quit_depword_tab(void)
+ {
+   int i;
++  free(parsed_rules);
++  parsed_rules = NULL;
+   for (i = 0; i < ddic.nrNodes; i++) {
+     struct dep_node* node = &ddic.nodes[i];
+     free(node->branch);
+diff --git a/src-splitter/lattice.c b/src-splitter/lattice.c
+index f6da5b9..6571c8c 100644
+--- a/src-splitter/lattice.c
++++ b/src-splitter/lattice.c
+@@ -102,15 +102,33 @@ print_lattice_node(struct lattice_info *info, struct lattice_node *node)
+ static double
+ get_poisson(double lambda, int r)
+ {
++  /* X68K (gas16): lambda is always anthy_normal_length (20.0) and
++   * r is clamped to 2..6 by the caller, but this was called ~509
++   * times per conversion, each time doing soft-double pow()/exp()
++   * on the 68000.  Cache the (lambda, r) results; values are
++   * identical to the direct computation. */
++  static double cache[16];
++  static double cache_lambda = -1.0;
++  static int cache_valid[16];
+   int i;
+   double result;
+ 
++  if (lambda == cache_lambda && r >= 0 && r < 16 && cache_valid[r]) {
++    return cache[r];
++  }
+   /* 要するにポワソン分布 */
+   result = pow(lambda, r) * exp(-lambda);
+   for (i = 2; i <= r; ++i) {
+     result /= i;
+   }
+-
++  if (r >= 0 && r < 16) {
++    if (lambda != cache_lambda) {
++      for (i = 0; i < 16; ++i) cache_valid[i] = 0;
++      cache_lambda = lambda;
++    }
++    cache[r] = result;
++    cache_valid[r] = 1;
++  }
+   return result;
+ }
+ 
+diff --git a/src-splitter/wordborder.h b/src-splitter/wordborder.h
+index dc5c93f..7072d72 100644
+--- a/src-splitter/wordborder.h
++++ b/src-splitter/wordborder.h
+@@ -167,6 +167,7 @@ void anthy_quit_depword_tab(void);
+ /* depgraph.c */
+ int anthy_get_nr_dep_rule(void);
+ void anthy_get_nth_dep_rule(int, struct wordseq_rule *);
++const struct wordseq_rule *anthy_get_dep_rules(void);
+ 
+ /* defined in wordlist.c */
+ void anthy_commit_word_list(struct splitter_context *, struct word_list *wl);
+diff --git a/src-splitter/wordlist.c b/src-splitter/wordlist.c
+index 6b0cd6b..79a9d53 100644
+--- a/src-splitter/wordlist.c
++++ b/src-splitter/wordlist.c
+@@ -201,18 +201,18 @@ make_following_word_list(struct splitter_context *sc,
+     anthy_scan_node(sc, tmpl, &xs, tmpl->node_id);
+   } else {
+     /* 自立語がないword_list */
+-    struct wordseq_rule rule;
++    const struct wordseq_rule *rules = anthy_get_dep_rules();
+     struct word_list new_tmpl;
+     int i;
+     int nr_rule = anthy_get_nr_dep_rule();
+     new_tmpl = *tmpl;
+     /* 名詞35の後に続くルールに対して */
+     for (i = 0; i < nr_rule; ++i) {
+-      anthy_get_nth_dep_rule(i, &rule);
+-      if (anthy_wtype_get_pos(rule.wt) == POS_NOUN
+-	  && anthy_wtype_get_scos(rule.wt) == SCOS_T35) {
+-	new_tmpl.part[PART_CORE].wt = rule.wt;
+-	new_tmpl.node_id = rule.node_id;
++      const struct wordseq_rule *rule = &rules[i];
++      if (anthy_wtype_get_pos(rule->wt) == POS_NOUN
++	  && anthy_wtype_get_scos(rule->wt) == SCOS_T35) {
++	new_tmpl.part[PART_CORE].wt = rule->wt;
++	new_tmpl.node_id = rule->node_id;
+ 	new_tmpl.head_pos = anthy_wtype_get_pos(new_tmpl.part[PART_CORE].wt);
+ 	anthy_scan_node(sc, &new_tmpl, &xs, new_tmpl.node_id);
+       }
+@@ -393,9 +393,17 @@ make_word_list(struct splitter_context *sc,
+ 	       int is_weak)
+ {
+   struct word_list tmpl;
+-  struct wordseq_rule rule;
++  const struct wordseq_rule *rules = anthy_get_dep_rules();
+   int nr_rule = anthy_get_nr_dep_rule();
+   int i;
++  /* gas20: 品詞→最大頻度の一覧を先に作り、ルール側は引き当てにする。
++   * 従来は127ルール×dic_ents全体走査で1変換約11万回回っていた。
++   * 一覧が作れない場合 (ext_ent・要素数超過) は従来経路に落とす */
++  struct anthy_wtype_freq wf_table[128];
++  int nr_wf = -1;
++  if (!is_compound) {
++    nr_wf = anthy_get_seq_ent_wtype_freqs(se, wf_table, 128);
++  }
+ 
+   /* テンプレートの初期化 */
+   setup_word_list(&tmpl, from, len, is_compound, is_weak);
+@@ -404,11 +412,20 @@ make_word_list(struct splitter_context *sc,
+   /* 各ルールにマッチするか比較 */
+   for (i = 0; i < nr_rule; ++i) {
+     int freq;
+-    anthy_get_nth_dep_rule(i, &rule);
+-    if (!is_compound) {
+-      freq = anthy_get_seq_ent_wtype_freq(se, rule.wt);
++    const struct wordseq_rule *rule = &rules[i];
++    if (nr_wf >= 0) {
++      int j;
++      freq = 0;
++      for (j = 0; j < nr_wf; j++) {
++	if (wf_table[j].key == rule->wt_key) {
++	  freq = wf_table[j].freq;
++	  break;
++	}
++      }
++    } else if (!is_compound) {
++      freq = anthy_get_seq_ent_wtype_freq(se, rule->wt);
+     } else {
+-      freq = anthy_get_seq_ent_wtype_compound_freq(se, rule.wt);
++      freq = anthy_get_seq_ent_wtype_compound_freq(se, rule->wt);
+     }
+ 
+     if (freq) {
+@@ -420,12 +437,12 @@ make_word_list(struct splitter_context *sc,
+ 	xs.len = tmpl.part[PART_CORE].len;
+ 	anthy_putxstr(&xs);
+ 	printf(" freq=%d rule_id=%d node_id=%d\n",
+-	       freq, i, rule.node_id);
++	       freq, i, rule->node_id);
+       }
+       /* 遷移したルールの情報を転記する */
+-      tmpl.part[PART_CORE].wt = rule.wt;
++      tmpl.part[PART_CORE].wt = rule->wt;
+       tmpl.part[PART_CORE].freq = freq;
+-      tmpl.node_id = rule.node_id;
++      tmpl.node_id = rule->node_id;
+       tmpl.head_pos = anthy_wtype_get_pos(tmpl.part[PART_CORE].wt);
+ 
+       /**/
+@@ -433,8 +450,8 @@ make_word_list(struct splitter_context *sc,
+ 	tmpl.part[PART_CORE].from +
+ 	tmpl.part[PART_CORE].len;
+       /**/
+-      if (anthy_wtype_get_pos(rule.wt) == POS_NOUN ||
+-	  anthy_wtype_get_pos(rule.wt) == POS_NUMBER) {
++      if (anthy_wtype_get_pos(rule->wt) == POS_NOUN ||
++	  anthy_wtype_get_pos(rule->wt) == POS_NUMBER) {
+ 	/* 接頭辞、接尾辞は名詞、数詞にしか付かないことにしている */
+ 	make_pre_words(sc, &tmpl);
+ 	make_suc_words(sc, &tmpl);
+diff --git a/src-worddic/word_dic.c b/src-worddic/word_dic.c
+index 1beac06..7636fdb 100644
+--- a/src-worddic/word_dic.c
++++ b/src-worddic/word_dic.c
+@@ -180,17 +180,18 @@ gang_elm_dtor(void *p)
+ static int
+ find_gang_elm(allocator ator, struct gang_elm *head, xstr *xs)
+ {
+-  char *str = anthy_xstr_to_cstr(xs, ANTHY_UTF8_ENCODING);
+   struct gang_elm *ge;
++  /* gas17: 重複判定はxstr同士の直接比較で行い、UTF-8文字列化
++   * (malloc+変換+strcmp)は新規登録時のみにする */
+   for (ge = head->tmp.next; ge; ge = ge->tmp.next) {
+-    if (!strcmp(ge->key, str)) {
+-      free(str);
++    if (ge->xs.len == xs->len &&
++	!memcmp(ge->xs.str, xs->str, xs->len * sizeof(xchar))) {
+       return 0;
+     }
+   }
+   ge = anthy_smalloc(ator);
+   ge->xs = *xs;
+-  ge->key = str;
++  ge->key = anthy_xstr_to_cstr(xs, ANTHY_UTF8_ENCODING);
+   ge->tmp.next = head->tmp.next;
+   head->tmp.next = ge;
+   return 1;
+@@ -493,6 +494,51 @@ anthy_get_seq_ent_wtype_freq (seq_ent_t seq, wtype_t wt)
+   return f;
+ }
+ 
++/*
++ * gas20: anthy_get_seq_ent_wtype_freqの結果を全品詞分まとめて作る。
++ * make_word_listは全depルール (127件) に対して同関数を呼び、
++ * 毎回dic_ents全体 (平均44件) を走査していた (1変換で約11万回)。
++ * 先に (品詞キー, order==0の最大頻度) の重複なし一覧を1回作れば、
++ * ルール側は小さい一覧の引き当てで済む。結果は従来と同一。
++ * ext_ent (nr_dic_ents==0) は対象外として-1を返す (呼び側で従来経路)。
++ */
++int
++anthy_get_seq_ent_wtype_freqs (seq_ent_t seq,
++			       struct anthy_wtype_freq *table, int max)
++{
++  int i, j, nr = 0;
++  if (!seq || seq->nr_dic_ents == 0) {
++    return -1;
++  }
++  for (i = 0; i < seq->nr_dic_ents; i++) {
++    unsigned int key;
++    int freq;
++    if (seq->dic_ents[i]->order != 0) {
++      continue;
++    }
++    key = anthy_wtype_key(seq->dic_ents[i]->type);
++    freq = seq->dic_ents[i]->freq;
++    for (j = 0; j < nr; j++) {
++      if (table[j].key == key) {
++	break;
++      }
++    }
++    if (j < nr) {
++      if (table[j].freq < freq) {
++	table[j].freq = freq;
++      }
++    } else {
++      if (nr >= max) {
++	return -1;
++      }
++      table[nr].key = key;
++      table[nr].freq = freq;
++      nr++;
++    }
++  }
++  return nr;
++}
++
+ /*
+  * wtの品詞を持つ複合語の中で最大の頻度を持つものを返す
+  */
+diff --git a/src-worddic/wtype.c b/src-worddic/wtype.c
+index 358a984..f231d4a 100644
+--- a/src-worddic/wtype.c
++++ b/src-worddic/wtype.c
+@@ -102,6 +103,19 @@ anthy_init_wtypes(void)
+  * @param [out] t  found word class.
+  * @return word class name (= s). If failed, NULL.
+  */
++/* gas17: anthy_type_to_wtype は1変換で約2,840回呼ばれ、
++ * 162エントリの線形探索で strcmp が約246,000回/変換に達していた
++ * (68000では支配的)。名前は最大7文字なので、名前をキーにした
++ * 小さなハッシュキャッシュで引く。結果(戻り値・*t)は従来と同一。
++ * wt_name_tab は静的テーブルで内容は変わらないため無効化不要。 */
++#define WT_CACHE_SIZE 512
++struct wt_cache_ent {
++  unsigned int key0, key1; /* 名前をパックしたキー (0,0 = 空き) */
++  const char *result;	/* w->name、または見つからなければNULL */
++  wtype_t wt;
++};
++static struct wt_cache_ent wt_cache[WT_CACHE_SIZE];
++
+ const char *
+ anthy_type_to_wtype(const char *s, wtype_t *t)
+ {
+@@ -113,6 +127,57 @@ anthy_type_to_wtype(const char *s, wtype_t *t)
+     *t = anthy_wt_none;
+     return NULL;
+   }
++  /* キャッシュ参照 (名前が8文字以上なら従来経路)。
++   * 直接マップだと頻出名同士の衝突で毎回追い出し合うため、
++   * 空きスロットまでプロービングする (名前は最大162種) */
++  {
++    unsigned int h = 0, key0 = 0, key1 = 0;
++    int i;
++    for (i = 0; s[i]; i++) {
++      if (i >= 7) {
++	h = WT_CACHE_SIZE;	/* 長すぎる: キャッシュ不使用 */
++	break;
++      }
++      h = h * 33 + (unsigned char)s[i];
++      if (i < 4)
++	key0 = (key0 << 8) | (unsigned char)s[i];
++      else
++	key1 = (key1 << 8) | (unsigned char)s[i];
++    }
++    if (h != WT_CACHE_SIZE) {
++      struct wt_cache_ent *e = NULL;
++      unsigned int probe;
++      for (probe = 0; probe < WT_CACHE_SIZE; probe++) {
++	e = &wt_cache[(h + probe) & (WT_CACHE_SIZE - 1)];
++	if (!e->key0 && !e->key1) {
++	  break;		/* 空き: ここへ登録 */
++	}
++	if (e->key0 == key0 && e->key1 == key1) {
++	  *t = e->wt;
++	  return e->result;
++	}
++      }
++      if (probe == WT_CACHE_SIZE) {
++	e = NULL;		/* 満杯: キャッシュ不使用 */
++      }
++      w = find_wttab(wt_name_tab, s);
++      if (!w) {
++	*t = anthy_wt_all;
++	if (e) e->result = NULL;
++      } else {
++	*t = anthy_get_wtype(w->pos, w->cos, w->scos, w->cc, w->ct,
++			     w->flags);
++	if (e) e->result = w->name;
++      }
++      if (e) {
++	e->key0 = key0;
++	e->key1 = key1;
++	e->wt = *t;
++	return e->result;
++      }
++      return w ? w->name : NULL;
++    }
++  }
+   w = find_wttab(wt_name_tab, s);
+   if (!w) {
+     *t = anthy_wt_all;
+@@ -122,69 +187,8 @@ anthy_type_to_wtype(const char *s, wtype_t *t)
+   return w->name;
+ }
+ 
+-/* 二つの品詞が完全に一致しているかどうか */
+-int
+-anthy_wtype_equal(wtype_t lhs, wtype_t rhs)
+-{
+-  union {
+-    unsigned int u;
+-    wtype_t wt;
+-  } l, r;
+-
+-  l.wt = lhs;
+-  r.wt = rhs;
+-
+-  return (l.u == r.u);
+-}
+-
+-
+-int
+-anthy_wtype_get_cc(wtype_t t)
+-{
+-  return t.cc;
+-}
+-
+-int
+-anthy_wtype_get_ct(wtype_t t)
+-{
+-  return t.ct;
+-}
+-
+-int
+-anthy_wtype_get_pos(wtype_t t)
+-{
+-  return t.pos;
+-}
+-
+-int
+-anthy_wtype_get_cos(wtype_t t)
+-{
+-  return t.cos;
+-}
+-
+-int
+-anthy_wtype_get_scos(wtype_t t)
+-{
+-  return t.scos;
+-}
+-
+-int
+-anthy_wtype_get_wf(wtype_t t)
+-{
+-  return t.wf;
+-}
+-
+-int
+-anthy_wtype_get_indep(wtype_t t)
+-{
+-  return t.wf & WF_INDEP;
+-}
+-
+-int
+-anthy_wtype_get_sv(wtype_t w)
+-{
+-  return w.wf & WF_SV;
+-}
++/* anthy_wtype_equal と anthy_wtype_get_* は wtype.h で
++ * static inline 化した (gas17) */
+ 
+ void
+ anthy_print_wtype(wtype_t w)
