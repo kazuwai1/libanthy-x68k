@@ -1,9 +1,10 @@
 # libanthy改変パッチ（性質別）
 
 上流 netsphere-labs/anthy（9100h系、基準コミット `70c573d`）への
-改変18ファイル・+428/−156行を、性質別に3分割したものです。
-01→02→03 の順に適用すると現行 `../anthy-src/` の改変を
-正確に再現します（2026-12-22検証済み、全18ファイル一致）。
+改変21ファイル・+634/−178行を、性質別に4分割したものです。
+01→02→03→04 の順に適用すると現行 `../anthy-src/` の改変を
+再現します（01〜03は2026-12-22検証済み、04はMoFEP 0.2.1準備時に
+01〜03適用後のツリーへ適用して一致を確認）。
 
 ## 01-porting.patch — X68000移植必須（5ファイル・23ハンク）
 
@@ -50,6 +51,20 @@ wtype_tは29bitビットフィールドで、残り3bitはパディングです�
   （`anthy_get_seq_ent_wtype_freqs`）
 - depルールの事前パース（`anthy_get_dep_rules`、wt_key保持）
 - wordlist/latticeまわりの比較・走査の削減
+
+## 04-user-learn.patch — ユーザー辞書・学習記録（6ファイル・20ハンク）
+
+MoFEP 0.2.1で追加した `/U`（ユーザー辞書）と `/L`（学習記録）
+対応です。ドライバ用ビルドでは `ANTHY_X68K_NO_LEARN` を外し、
+MoFEPが `anthy_x68k_set_paths()` で渡したパスだけを使います。
+
+- `anthy/anthy.h` — `anthy_x68k_set_paths()` の宣言追加
+- `src-diclib/conf.c` — X68000では設定ファイルを読まない
+- `src-diclib/ruleparser.c` — 指定パスをそのまま開く
+- `src-worddic/priv_dic.c` — ユーザー辞書の遅延参照
+- `src-worddic/record.c` — 学習記録の遅延ロード、base/journal
+  派生名、未指定時のメモリ上学習
+- `src-worddic/textdic.c` — CRLFのユーザー辞書に対応
 
 ## 分類の注意
 

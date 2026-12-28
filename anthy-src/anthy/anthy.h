@@ -54,6 +54,13 @@ extern int anthy_init(void);
 extern void anthy_quit(void);
 extern void anthy_conf_override(const char *, const char *);
 extern int anthy_set_personality(const char *);
+/* MoFEP/X68000: set user dictionary (/U) and learning record (/L)
+ * paths before anthy_init()/first conversion.  NULL or "" disables
+ * each.  Paths are only remembered at startup; files are opened
+ * lazily on first conversion.  The journal file name is derived
+ * from the /L path (see record.c). */
+extern void anthy_x68k_set_paths(const char *user_dic,
+				 const char *learn_record);
 
 
 

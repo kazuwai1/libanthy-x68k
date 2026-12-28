@@ -63,6 +63,21 @@
 
 /* 個人辞書 */
 char* anthy_private_text_dic;
+/* MoFEP/X68000: /U and /L paths given by the frontend.
+ * NULL = not specified (no user dictionary / no learning file). */
+char *anthy_x68k_user_dic_path;
+char *anthy_x68k_learn_path;
+
+void
+anthy_x68k_set_paths(const char *user_dic, const char *learn_record)
+{
+  free(anthy_x68k_user_dic_path);
+  free(anthy_x68k_learn_path);
+  anthy_x68k_user_dic_path =
+    (user_dic && user_dic[0]) ? strdup(user_dic) : NULL;
+  anthy_x68k_learn_path =
+    (learn_record && learn_record[0]) ? strdup(learn_record) : NULL;
+}
 static char* anthy_imported_text_dic;
 static char *imported_dic_dir;
 
@@ -87,8 +102,8 @@ static HANDLE lock_fd = INVALID_HANDLE_VALUE;
 void
 anthy_check_user_dir(void)
 {
-#ifdef ANTHY_X68K_NO_LEARN
-  return ; /* 学習オフ: ユーザディレクトリを作らない */
+#ifdef ANTHY_X68K
+  return ; /* X68K: HOME/.anthy は作らない (/U /L のパスをそのまま使う) */
 #endif
   const char *hd;
   char *dn;
@@ -251,8 +266,10 @@ anthy_copy_words_from_private_dic(struct seq_ent *seq,
   if (is_reverse) {
     return ;
   }
-#ifdef ANTHY_X68K_NO_LEARN
-  return ; /* 学習オフ: 未知語学習辞書を引かない */
+#ifdef ANTHY_X68K
+  if (!anthy_x68k_learn_path) {
+    return ; /* /L 未指定: 学習なし */
+  }
 #endif
   /**/
   if (!anthy_select_section("UNKNOWN_WORD", 0) &&
@@ -307,9 +324,13 @@ anthy_parse_word_line(const char *line, struct word_line *res)
 void
 anthy_ask_scan (void (*request_scan)(const char *, void *), void *arg)
 {
-#ifdef ANTHY_X68K_NO_LEARN
-  /* 学習オフ: 個人辞書・インポート辞書の走査(opendir/stat)を一切しない */
-  (void)request_scan; (void)arg;
+#ifdef ANTHY_X68K
+  /* X68K: /U のユーザー辞書だけを走査する。
+   * imported 辞書・ディレクトリ走査(opendir/stat)はしない。
+   * ファイルが無ければ textdic_scan 側で失敗して素通りする。 */
+  if (anthy_x68k_user_dic_path) {
+    request_scan(anthy_x68k_user_dic_path, arg);
+  }
   return ;
 #endif
 #ifndef _WIN32
@@ -391,9 +412,11 @@ add_unknown_word(xstr *yomi, xstr *word)
 void
 anthy_add_unknown_word(xstr *yomi, xstr *word)
 {
-#ifdef ANTHY_X68K_NO_LEARN
-  (void)yomi; (void)word;
-  return ; /* 学習オフ */
+#ifdef ANTHY_X68K
+  if (!anthy_x68k_learn_path) {
+    (void)yomi; (void)word;
+    return ; /* /L 未指定: 学習なし */
+  }
 #endif
   if (!(anthy_get_xstr_type(word) & XCT_KATA) &&
       !(anthy_get_xstr_type(word) & XCT_HIRA)) {
@@ -409,9 +432,11 @@ anthy_add_unknown_word(xstr *yomi, xstr *word)
 void
 anthy_forget_unused_unknown_word(xstr *xs)
 {
-#ifdef ANTHY_X68K_NO_LEARN
-  (void)xs;
-  return ; /* 学習オフ */
+#ifdef ANTHY_X68K
+  if (!anthy_x68k_learn_path) {
+    (void)xs;
+    return ; /* /L 未指定: 学習なし */
+  }
 #endif
   /* recordに記録された物を消す */
   if (anthy_select_section("UNKNOWN_WORD", 0)) {
@@ -425,6 +450,21 @@ anthy_forget_unused_unknown_word(xstr *xs)
 void
 anthy_init_private_dic(const char *id)
 {
+#ifdef ANTHY_X68K
+  /* X68K: 組み込み時はパスを記憶するだけ。オープンしない。
+   * 実際の参照は変換時の anthy_ask_scan 経由 (都度 open/close)。 */
+  (void)id;
+  free(anthy_private_text_dic);
+  anthy_private_text_dic = anthy_x68k_user_dic_path
+    ? strdup(anthy_x68k_user_dic_path) : NULL;
+  free(anthy_imported_text_dic);
+  anthy_imported_text_dic = NULL;
+  free(imported_dic_dir);
+  imported_dic_dir = NULL;
+  free(lock_fn);
+  lock_fn = NULL; /* lock は anthy_priv_dic_lock 側で無効化済み */
+  return ;
+#endif
   const char *home = anthy_conf_get_str("HOME");
   if (lock_fn) {
     free(lock_fn);

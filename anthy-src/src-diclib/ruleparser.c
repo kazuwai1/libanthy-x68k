@@ -83,6 +83,11 @@ open_file_in_confdir(const char *fn)
     return stdin;
   }
 
+#ifdef ANTHY_X68K
+  /* X68K: /L 等のパスをそのまま開く (ANTHYDIR は使わない) */
+  return fopen(fn, "rb");
+#endif
+
   if (fn[0] == '/' ||
       (fn[0] == '.' && fn[1] == '/')) {
     /* 絶対パスもしくはカレントディレクトリなのでそのままfopen */

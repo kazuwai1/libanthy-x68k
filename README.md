@@ -33,7 +33,7 @@ MoFEP本体（MIT）をこのライブラリと静的リンクした配布バイ
 
 ## 改変内容
 
-上流への改変は18ファイル・+428/−156行で、性質別に3つの
+上流への改変は21ファイル・+634/−178行で、性質別に4つの
 パッチとして `patches/` に固定しています。詳細と分類根拠は
 [patches/README.md](patches/README.md) を参照してください。
 
@@ -44,17 +44,19 @@ MoFEP本体（MIT）をこのライブラリと静的リンクした配布バイ
    （wtypeのパディング未初期化。**落とすと文節分割が壊れます**）
 3. `patches/03-speedup.patch` — 高速化
    （変換結果不変をダンプ照合済み。移植必須ではありません）
+4. `patches/04-user-learn.patch` — ユーザー辞書（MoFEP `/U`）と
+   学習記録（`/L`）対応（遅延オープン、journal派生名）
 
 加えて `anthy-src/config.h`（手書き、autoreconf不使用）を
 追加しています。経緯の記録は [CHANGES.md](CHANGES.md) です。
 
-パッチは上流基準コミットへ 01→02→03 の順に適用すると、
-現行 `anthy-src/` の改変18ファイルを正確に再現します
-（2026-12-22に検証済み）。
+パッチは上流基準コミットへ 01→02→03→04 の順に適用すると、
+現行 `anthy-src/` の改変21ファイルを再現します
+（01〜03は2026-12-22、04はMoFEP 0.2.1準備時に検証）。
 
 ## ビルド
 
-MoFEPドライバ用（学習オフ＋ドライバ辞書バッファ）:
+MoFEPドライバ用（ドライバ辞書バッファ＋ユーザー辞書／学習記録）:
 
 ```sh
 ./build-driver.sh
@@ -65,7 +67,9 @@ MoFEPドライバ用（学習オフ＋ドライバ辞書バッファ）:
 `m68k-xelf-gcc`。コンパイル対象は src-main / src-splitter /
 src-worddic / src-ordering / src-diclib の全 `.c` で、
 `-O2 -m68000 -DHAVE_CONFIG_H -DANTHY_X68K
--DANTHY_X68K_NO_LEARN -DANTHY_X68K_DRIVER` でビルドします。
+-DANTHY_X68K_DRIVER` でビルドします。ユーザー辞書と学習記録の
+パスは MoFEP が `anthy_x68k_set_paths()` で渡し、ファイルは
+変換で必要になった時に遅延オープンされます。
 
 .a＋.hをパックしたZIPリリースは行いません。改変ソースの
 入手手段はこのリポジトリの公開で満たし、再リンク用

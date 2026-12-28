@@ -4,8 +4,21 @@
 - `patches/01-porting.patch` 移植必須
 - `patches/02-upstream-bugfix.patch` 上流バグ修正（落とすと壊れる）
 - `patches/03-speedup.patch` 高速化（結果不変を照合済み）
+- `patches/04-user-learn.patch` ユーザー辞書（/U）・学習記録（/L）対応
 
 以下は移植作業の経緯記録です。
+
+## ユーザー辞書・学習記録対応 (2026-12-28、MoFEP 0.2.1)
+
+- ドライバ用ビルドで `ANTHY_X68K_NO_LEARN` を外し、学習を有効化
+- `anthy_x68k_set_paths()` でMoFEPの `/U`・`/L` パスを受け取り、
+  組み込み時は記憶のみ、変換で必要になった時に遅延オープン
+- `/U` はテキスト形式ユーザー辞書を参照のみで使う
+  （CRLF対応、ファイルが無ければユーザー辞書なしで続行）
+- `/L` はbase＋journal派生名（`LEARN.DAT` → `LEARN2.DAT`）で
+  学習を記録し、再起動後も候補順へ反映。未指定時はメモリ上
+  のみで学習し、ファイルは作成しない
+- 変更は `patches/04-user-learn.patch`（6ファイル）に固定
 
 ---
 # Anthy X68000移植 第一段階 (2026-12-18)

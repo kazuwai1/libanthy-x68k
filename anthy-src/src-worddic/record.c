@@ -166,7 +166,53 @@ struct record_stat {
   time_t base_timestamp; /* 基本ファイルのタイムスタンプ */
   int last_update;  /* 差分ファイルの最後に読んだ位置 */
   time_t journal_timestamp; /* 差分ファイルのタイムスタンプ */
+  int loaded; /* X68K: 初回変換時の遅延ロード済みか */
 };
+
+#ifdef ANTHY_X68K
+/* priv_dic.c: /L path given by the frontend (NULL = no learning) */
+extern char *anthy_x68k_learn_path;
+
+/* Derive a sibling file name from the /L path by inserting MARK
+ * before the extension (8.3 consideration): the name part is kept
+ * within 8 chars, so "LEARN.DAT" -> "LEARN2.DAT" and an 8-char
+ * name "LEARN123.DAT" -> "LEARN122.DAT" (last char replaced).
+ * Recommend an /L name of at most 7 chars to avoid replacement. */
+static char *
+x68k_derive_fn(const char *path, char mark)
+{
+  const char *base = path;
+  const char *p;
+  const char *dot = NULL;
+  char *fn;
+  int name_len;
+  for (p = path; *p; p++) {
+    if (*p == '\\' || *p == '/' || *p == ':') {
+      base = p + 1;
+      dot = NULL;
+    } else if (*p == '.') {
+      dot = p;
+    }
+  }
+  name_len = dot ? (int)(dot - base) : (int)strlen(base);
+  fn = malloc(strlen(path) + 2);
+  if (!fn) {
+    return NULL;
+  }
+  if (name_len < 8) {
+    /* insert mark before the extension (or at the end) */
+    int head = (int)((dot ? dot : base + name_len) - path);
+    memcpy(fn, path, head);
+    fn[head] = mark;
+    strcpy(fn + head + 1, path + head);
+  } else {
+    /* name part already 8+ chars: replace its last char */
+    strcpy(fn, path);
+    fn[(base - path) + 7] = mark;
+  }
+  return fn;
+}
+#endif
 
 /* 差分が100KB越えたら基本ファイルへマージ */
 #define FILE2_LIMIT 102400
@@ -1301,6 +1347,14 @@ commit_add_row(struct record_stat* rst,
   write_string(fp, "\n");
   rst->last_update = ftell(fp);
   fclose(fp);
+#ifdef ANTHY_X68K
+  {
+    struct stat st;
+    if (stat(rst->journal_fn, &st) == 0) {
+      rst->journal_timestamp = st.st_mtime;
+    }
+  }
+#endif
 }
 
 /* 全ての row を解放する */
@@ -1398,6 +1452,13 @@ read_base_record(struct record_stat *rst)
 static FILE *
 open_tmp_in_recorddir(void)
 {
+#ifdef ANTHY_X68K
+  /* X68K: base の派生名 ('T' 挿入) を一時ファイルにする */
+  char *pn2 = x68k_derive_fn(anthy_current_record->base_fn, 'T');
+  FILE *fp = pn2 ? fopen(pn2, "wb") : NULL;
+  free(pn2);
+  return fp;
+#endif
   char *pn;
   const char *hd;
   const char *sid;
@@ -1414,6 +1475,16 @@ open_tmp_in_recorddir(void)
 static void
 update_file(const char *fn)
 {
+#ifdef ANTHY_X68K
+  char *tmp2 = x68k_derive_fn(fn, 'T');
+  if (tmp2) {
+    if (rename(tmp2, fn)) {
+      anthy_log(0, "Failed to update record file %s -> %s.\n", tmp2, fn);
+    }
+    free(tmp2);
+  }
+  return ;
+#endif
   const char *hd;
   char *tmp_fn;
   const char *sid;
@@ -1533,6 +1604,14 @@ commit_del_row(struct record_stat* rst,
   write_string(fp, "\"");
   write_string(fp, "\n");
   fclose(fp);
+#ifdef ANTHY_X68K
+  {
+    struct stat st;
+    if (stat(rst->journal_fn, &st) == 0) {
+      rst->journal_timestamp = st.st_mtime;
+    }
+  }
+#endif
 }
 
 /*
@@ -1974,6 +2053,11 @@ anthy_release_row(void)
 static void
 check_record_encoding(struct record_stat *rst)
 {
+#ifdef ANTHY_X68K
+  /* X68K: EUC-JP 固定。".utf8" サフィックスは付けない */
+  (void)rst;
+  return ;
+#endif
   FILE *fp;
   if (anthy_open_file(rst->base_fn) == 0) {
     /* EUCの履歴ファイルがあった */
@@ -2007,12 +2091,37 @@ record_dtor(void *p)
 void
 anthy_reload_record(void)
 {
-#ifdef ANTHY_X68K_NO_LEARN
-  return ; /* 学習オフ: set_string毎のstat/再読み込みをしない */
-#endif
   struct stat st;
   struct record_stat *rst = anthy_current_record;
-  
+
+#ifdef ANTHY_X68K
+  if (!rst || rst->is_anon) {
+    return ; /* /L 未指定: 学習なし */
+  }
+  if (!rst->loaded) {
+    /* 初回変換時: ここで初めて学習ファイルを開いて展開する。
+     * ファイルが無ければ空のまま開始し、確定時の journal 追記で
+     * 新規作成される。 */
+    lock_record(rst);
+    read_base_record(rst);
+    read_journal_record(rst);
+    unlock_record(rst);
+    rst->loaded = 1;
+    return ;
+  }
+  if (stat(rst->journal_fn, &st) != 0) {
+    return ; /* journal がまだ無い: 再読み込みしない */
+  }
+  if (rst->journal_timestamp == st.st_mtime) {
+    return ;
+  }
+  lock_record(rst);
+  read_base_record(rst);
+  read_journal_record(rst);
+  unlock_record(rst);
+  return ;
+#endif
+
   if (stat(rst->journal_fn, &st) == 0 &&
       rst->journal_timestamp == st.st_mtime) {
     return ;
@@ -2036,7 +2145,22 @@ setup_filenames(const char *id, struct record_stat *rst)
 {
   assert(id);
   assert(rst);
-  
+
+#ifdef ANTHY_X68K
+  /* X68K: /L のパスをそのまま base とし、journal は派生名
+   * (拡張子の前に '2' を挿入。x68k_derive_fn 参照)。
+   * 組み込み時はファイルを開かない。 */
+  (void)id;
+  if (anthy_x68k_learn_path) {
+    rst->base_fn = strdup(anthy_x68k_learn_path);
+    rst->journal_fn = x68k_derive_fn(anthy_x68k_learn_path, '2');
+  } else {
+    rst->base_fn = NULL;
+    rst->journal_fn = NULL;
+  }
+  return ;
+#endif
+
   const char *home = anthy_conf_get_str("HOME");
   int base_len = strlen(home) + strlen(id) + 10;
 
@@ -2075,10 +2199,12 @@ anthy_create_record(const char *id)
 
   rst->last_update = 0;
 
-#ifdef ANTHY_X68K_NO_LEARN
-  /* 学習オフ: 常に匿名扱い。recordファイルの読み書きを一切しない
-   * (is_anonにより sync_add/commit/read系も全てファイルに触れない) */
-  rst->is_anon = 1;
+#ifdef ANTHY_X68K
+  /* X68K: /L 未指定なら匿名扱い (学習なし)。
+   * 指定時はパスだけ記憶し、ファイルは初回変換時
+   * (anthy_reload_record) に遅延ロードする。 */
+  rst->is_anon = anthy_x68k_learn_path ? 0 : 1;
+  rst->loaded = 0;
 #else
   if (!strcmp(id, ANON_ID)) {
     rst->is_anon = 1;

@@ -288,7 +288,9 @@ anthy_do_conf_init(void)
   add_val("HOME", pw_dir);
 #endif
     alloc_session_id();
+#ifndef ANTHY_X68K
     read_conf_file();
+#endif
     confIsInit = 1;
 }
 

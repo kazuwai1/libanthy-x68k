@@ -89,6 +89,10 @@ anthy_textdic_scan (const char *name, long offset, void *data,
 	continue;
 
       buf[i - 1] = '\0';	/* chop newline */
+#ifdef ANTHY_X68K
+      if (i >= 2 && buf[i - 2] == '\r')
+	buf[i - 2] = '\0';	/* CRLF で編集された辞書対策 */
+#endif
       *end_of_column0 = '\0';
 
       if (func (data, offset, column0, column1))
