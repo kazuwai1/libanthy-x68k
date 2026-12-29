@@ -52,18 +52,21 @@ wtype_tは29bitビットフィールドで、残り3bitはパディングです�
 - depルールの事前パース（`anthy_get_dep_rules`、wt_key保持）
 - wordlist/latticeまわりの比較・走査の削減
 
-## 04-user-learn.patch — ユーザー辞書・学習記録（6ファイル・20ハンク）
+## 04-user-learn.patch — ユーザー辞書・学習記録（6ファイル・27ハンク）
 
 MoFEP 0.2.1で追加した `/U`（ユーザー辞書）と `/L`（学習記録）
-対応です。ドライバ用ビルドでは `ANTHY_X68K_NO_LEARN` を外し、
+対応です。MoFEP 0.3準備時に、起動時テスト変換中の遅延オープン
+抑制も追加しました。ドライバ用ビルドでは `ANTHY_X68K_NO_LEARN` を外し、
 MoFEPが `anthy_x68k_set_paths()` で渡したパスだけを使います。
 
-- `anthy/anthy.h` — `anthy_x68k_set_paths()` の宣言追加
+- `anthy/anthy.h` — `anthy_x68k_set_paths()` と
+  `anthy_x68k_set_lazy_suppress()` の宣言追加
 - `src-diclib/conf.c` — X68000では設定ファイルを読まない
 - `src-diclib/ruleparser.c` — 指定パスをそのまま開く
-- `src-worddic/priv_dic.c` — ユーザー辞書の遅延参照
+- `src-worddic/priv_dic.c` — ユーザー辞書の遅延参照と
+  遅延オープン抑制フラグ／設定関数
 - `src-worddic/record.c` — 学習記録の遅延ロード、base/journal
-  派生名、未指定時のメモリ上学習
+  派生名、未指定時のメモリ上学習、抑制中のロード／journal追記停止
 - `src-worddic/textdic.c` — CRLFのユーザー辞書に対応
 
 ## 分類の注意

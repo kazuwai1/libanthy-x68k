@@ -172,6 +172,9 @@ struct record_stat {
 #ifdef ANTHY_X68K
 /* priv_dic.c: /L path given by the frontend (NULL = no learning) */
 extern char *anthy_x68k_learn_path;
+/* priv_dic.c: startup test conversion in progress; do not touch
+ * the learning files and keep the lazy load pending */
+extern int anthy_x68k_lazy_suppress;
 
 /* Derive a sibling file name from the /L path by inserting MARK
  * before the extension (8.3 consideration): the name part is kept
@@ -1627,6 +1630,11 @@ static void
 sync_add(struct record_stat* rst, struct record_section* rsc, 
 	 struct trie_node* node)
 {
+#ifdef ANTHY_X68K
+  if (anthy_x68k_lazy_suppress) {
+    return ; /* 起動時Test変換: journalへ書かない */
+  }
+#endif
   lock_record(rst);
   if (!check_base_record_uptodate(rst)) {
     node->dirty |= PROTECT;
@@ -1650,6 +1658,11 @@ static void
 sync_del_and_del(struct record_stat* rst, struct record_section* rsc, 
 		 struct trie_node* node)
 {
+#ifdef ANTHY_X68K
+  if (anthy_x68k_lazy_suppress) {
+    return ; /* 起動時Test変換: journalへ書かない */
+  }
+#endif
   lock_record(rst);
   commit_del_row(rst, rsc->name, node);
   if (!check_base_record_uptodate(rst)) {
@@ -2095,6 +2108,9 @@ anthy_reload_record(void)
   struct record_stat *rst = anthy_current_record;
 
 #ifdef ANTHY_X68K
+  if (anthy_x68k_lazy_suppress) {
+    return ; /* 起動時Test変換: 開かず、loaded も立てない */
+  }
   if (!rst || rst->is_anon) {
     return ; /* /L 未指定: 学習なし */
   }

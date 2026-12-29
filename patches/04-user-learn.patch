@@ -395,3 +395,97 @@ index 192f4f0..39bc7d0 100644
        *end_of_column0 = '\0';
  
        if (func (data, offset, column0, column1))
+--- a/anthy/anthy.h
++++ b/anthy/anthy.h
+@@ -61,6 +61,15 @@
+  * from the /L path (see record.c). */
+ extern void anthy_x68k_set_paths(const char *user_dic,
+ 				 const char *learn_record);
++/* MoFEP/X68000: while suppressed (nonzero), conversion does not
++ * touch the /U user dictionary or the /L learning record files
++ * at all: no lazy load (the record stays unloaded), no user
++ * dictionary scan, no journal append.  The frontend turns this
++ * on around the /V startup test conversion, which runs at driver
++ * install time when the drive letters in the /U and /L paths may
++ * not mean the runtime drives yet.  Turn it off again before the
++ * first real conversion; the lazy open then happens there. */
++extern void anthy_x68k_set_lazy_suppress(int suppress);
+ 
+ 
+ 
+--- a/src-worddic/priv_dic.c
++++ b/src-worddic/priv_dic.c
+@@ -67,6 +67,17 @@
+  * NULL = not specified (no user dictionary / no learning file). */
+ char *anthy_x68k_user_dic_path;
+ char *anthy_x68k_learn_path;
++/* MoFEP/X68000: nonzero while the frontend's startup test
++ * conversion runs; /U scan and /L record file access are
++ * suppressed so the lazy open stays pending until the first
++ * real conversion (see anthy_x68k_set_lazy_suppress). */
++int anthy_x68k_lazy_suppress;
++
++void
++anthy_x68k_set_lazy_suppress(int suppress)
++{
++  anthy_x68k_lazy_suppress = suppress;
++}
+ 
+ void
+ anthy_x68k_set_paths(const char *user_dic, const char *learn_record)
+@@ -328,6 +339,9 @@
+   /* X68K: /U のユーザー辞書だけを走査する。
+    * imported 辞書・ディレクトリ走査(opendir/stat)はしない。
+    * ファイルが無ければ textdic_scan 側で失敗して素通りする。 */
++  if (anthy_x68k_lazy_suppress) {
++    return ; /* startup test conversion: do not open /U yet */
++  }
+   if (anthy_x68k_user_dic_path) {
+     request_scan(anthy_x68k_user_dic_path, arg);
+   }
+--- a/src-worddic/record.c
++++ b/src-worddic/record.c
+@@ -172,6 +172,9 @@
+ #ifdef ANTHY_X68K
+ /* priv_dic.c: /L path given by the frontend (NULL = no learning) */
+ extern char *anthy_x68k_learn_path;
++/* priv_dic.c: startup test conversion in progress; do not touch
++ * the learning files and keep the lazy load pending */
++extern int anthy_x68k_lazy_suppress;
+ 
+ /* Derive a sibling file name from the /L path by inserting MARK
+  * before the extension (8.3 consideration): the name part is kept
+@@ -1627,6 +1630,11 @@
+ sync_add(struct record_stat* rst, struct record_section* rsc, 
+ 	 struct trie_node* node)
+ {
++#ifdef ANTHY_X68K
++  if (anthy_x68k_lazy_suppress) {
++    return ; /* 起動時Test変換: journalへ書かない */
++  }
++#endif
+   lock_record(rst);
+   if (!check_base_record_uptodate(rst)) {
+     node->dirty |= PROTECT;
+@@ -1650,6 +1658,11 @@
+ sync_del_and_del(struct record_stat* rst, struct record_section* rsc, 
+ 		 struct trie_node* node)
+ {
++#ifdef ANTHY_X68K
++  if (anthy_x68k_lazy_suppress) {
++    return ; /* 起動時Test変換: journalへ書かない */
++  }
++#endif
+   lock_record(rst);
+   commit_del_row(rst, rsc->name, node);
+   if (!check_base_record_uptodate(rst)) {
+@@ -2095,6 +2108,9 @@
+   struct record_stat *rst = anthy_current_record;
+ 
+ #ifdef ANTHY_X68K
++  if (anthy_x68k_lazy_suppress) {
++    return ; /* 起動時Test変換: 開かず、loaded も立てない */
++  }
+   if (!rst || rst->is_anon) {
+     return ; /* /L 未指定: 学習なし */
+   }

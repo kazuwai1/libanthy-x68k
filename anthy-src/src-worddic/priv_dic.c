@@ -67,6 +67,17 @@ char* anthy_private_text_dic;
  * NULL = not specified (no user dictionary / no learning file). */
 char *anthy_x68k_user_dic_path;
 char *anthy_x68k_learn_path;
+/* MoFEP/X68000: nonzero while the frontend's startup test
+ * conversion runs; /U scan and /L record file access are
+ * suppressed so the lazy open stays pending until the first
+ * real conversion (see anthy_x68k_set_lazy_suppress). */
+int anthy_x68k_lazy_suppress;
+
+void
+anthy_x68k_set_lazy_suppress(int suppress)
+{
+  anthy_x68k_lazy_suppress = suppress;
+}
 
 void
 anthy_x68k_set_paths(const char *user_dic, const char *learn_record)
@@ -328,6 +339,9 @@ anthy_ask_scan (void (*request_scan)(const char *, void *), void *arg)
   /* X68K: /U のユーザー辞書だけを走査する。
    * imported 辞書・ディレクトリ走査(opendir/stat)はしない。
    * ファイルが無ければ textdic_scan 側で失敗して素通りする。 */
+  if (anthy_x68k_lazy_suppress) {
+    return ; /* startup test conversion: do not open /U yet */
+  }
   if (anthy_x68k_user_dic_path) {
     request_scan(anthy_x68k_user_dic_path, arg);
   }

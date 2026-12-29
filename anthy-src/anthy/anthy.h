@@ -61,6 +61,15 @@ extern int anthy_set_personality(const char *);
  * from the /L path (see record.c). */
 extern void anthy_x68k_set_paths(const char *user_dic,
 				 const char *learn_record);
+/* MoFEP/X68000: while suppressed (nonzero), conversion does not
+ * touch the /U user dictionary or the /L learning record files
+ * at all: no lazy load (the record stays unloaded), no user
+ * dictionary scan, no journal append.  The frontend turns this
+ * on around the /V startup test conversion, which runs at driver
+ * install time when the drive letters in the /U and /L paths may
+ * not mean the runtime drives yet.  Turn it off again before the
+ * first real conversion; the lazy open then happens there. */
+extern void anthy_x68k_set_lazy_suppress(int suppress);
 
 
 
